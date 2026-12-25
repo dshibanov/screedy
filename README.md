@@ -36,15 +36,18 @@ screedy -d ~/shots        # save somewhere else
 
 Saved files go to `~/Pictures/screenshots` by default.
 
-## Hotkey: mod + Alt + PrtSc
+## Hotkey: mod + Shift + PrtSc
 
 XMonad (`xmonad.hs`, in your key bindings):
 
 ```haskell
-, ((modm .|. mod1Mask, xK_Print), spawn "$HOME/.local/bin/screedy")
+, ((modm .|. shiftMask, xK_Print), spawn "$HOME/.local/bin/screedy")
 ```
 
 Any other window manager: bind the command `screedy` to the key you like.
+
+Avoid combinations with Alt + PrtSc: when magic SysRq is enabled, the Linux
+kernel intercepts them before X sees them.
 
 ## Development
 
