@@ -116,8 +116,49 @@ def test_escape_discards(editor, tmp_path):
     assert not editor.isVisible() and list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize("tool", [None, "pen", "highlighter"])
+@pytest.mark.parametrize("tool", [None, "pen", "highlighter", "text"])
 def test_window_paints_in_every_mode(editor, tool, capfd):
     editor.tool = tool
     assert not editor.grab().isNull()
     assert "Error" not in capfd.readouterr().err
+
+
+def start_text(editor):
+    click(editor, "text")
+    point = editor.image_rect().center().toPoint()
+    QTest.mouseClick(editor, Qt.MouseButton.LeftButton, pos=point)
+
+
+def test_typed_text_is_in_saved_picture(editor):
+    start_text(editor)
+    QTest.keyClicks(editor, "dhtx")  # letters that are also shortcuts
+    QTest.keyClick(editor, Qt.Key.Key_Backspace)
+    assert editor.tool == "text" and editor.typing.text == "dht"
+    click(editor, "save")
+    saved = QImage(str(editor.saved_path))
+    assert any(
+        saved.pixelColor(x, y) != QColor("white")
+        for x in range(400, 460)
+        for y in range(280, 320)
+    )
+
+
+def test_escape_while_typing_drops_only_the_text(editor):
+    start_text(editor)
+    QTest.keyClicks(editor, "oops")
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    assert editor.isVisible() and editor.document.strokes == []
+
+
+def test_enter_finishes_text_and_blank_text_is_dropped(editor):
+    start_text(editor)
+    QTest.keyClicks(editor, "a")
+    QTest.keyClick(editor, Qt.Key.Key_Return, Qt.KeyboardModifier.ShiftModifier)
+    QTest.keyClicks(editor, "b")
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    assert editor.isVisible() and editor.typing is None
+    assert editor.document.strokes[0].text == "a\nb"
+    start_text(editor)  # second press switches the tool off
+    start_text(editor)
+    editor.finish_text()
+    assert len(editor.document.strokes) == 1

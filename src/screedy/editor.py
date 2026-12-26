@@ -6,6 +6,7 @@ from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import (
     QColor,
     QFont,
+    QFontMetricsF,
     QKeySequence,
     QLinearGradient,
     QPainter,
@@ -15,7 +16,16 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from screedy import system
-from screedy.document import HIGHLIGHTER, PEN, Document, Stroke, paint_stroke
+from screedy.document import (
+    HIGHLIGHTER,
+    PEN,
+    TEXT,
+    Document,
+    Stroke,
+    paint_stroke,
+    text_font,
+    text_lines,
+)
 
 COLORS = ["#ff3b30", "#ffcc00", "#34c759", "#0a84ff", "#111111", "#ffffff"]
 INK = QColor("#f4efe2")
@@ -31,7 +41,12 @@ class Editor(QWidget):
         self.directory = directory
         self.saved_path: Path | None = None
         self.tool: str | None = None  # None means crop mode
-        self.colors = {PEN: QColor(COLORS[0]), HIGHLIGHTER: QColor(COLORS[1])}
+        self.colors = {
+            PEN: QColor(COLORS[0]),
+            HIGHLIGHTER: QColor(COLORS[1]),
+            TEXT: QColor(COLORS[0]),
+        }
+        self.typing: Stroke | None = None  # text still being written
         self.message = ""
         self._drag = None
         self._timer = QTimer(self, singleShot=True, interval=1600)
@@ -69,10 +84,13 @@ class Editor(QWidget):
             "delete": QRectF(32, 32, 72, 72),
             "save": QRectF(width - 104, 32, 72, 72),
             "share": QRectF(width - 208, 32, 72, 72),
-            "draw": QRectF(width - 296, 32, 72, 72),
+            "text": QRectF(width - 296, 32, 72, 72),
+            "draw": QRectF(width - 384, 32, 72, 72),
         }
         if self.tool:
-            names = [PEN, HIGHLIGHTER, *COLORS, "undo"]
+            names = [*COLORS, "undo"]
+            if self.tool != TEXT:
+                names = [PEN, HIGHLIGHTER, *names]
             x = width / 2 - len(names) * 52 / 2
             for index, name in enumerate(names):
                 rects[name] = QRectF(x + index * 52 + 4, height - 108, 44, 44)
@@ -103,7 +121,16 @@ class Editor(QWidget):
             self._timer.start()
         self.update()
 
+    def finish_text(self) -> None:
+        """Keep the text being written, or drop it if it is blank."""
+        if self.typing and not self.typing.text.strip():
+            self.document.strokes.remove(self.typing)
+        self.typing = None
+        self.update()
+
     def press(self, name: str) -> None:
+        if name not in COLORS:
+            self.finish_text()
         if name == "delete":
             self.close()  # nothing has been written to disk
         elif name == "save":
@@ -121,11 +148,15 @@ class Editor(QWidget):
                 return
             self.show_message("Copied to clipboard")
         elif name == "draw":
-            self.tool = None if self.tool else PEN
+            self.tool = None if self.tool in (PEN, HIGHLIGHTER) else PEN
+        elif name == TEXT:
+            self.tool = None if self.tool == TEXT else TEXT
         elif name in (PEN, HIGHLIGHTER):
             self.tool = name
         elif name in COLORS and self.tool:
             self.colors[self.tool] = QColor(name)
+            if self.typing:
+                self.typing.color = QColor(name)
         elif name == "undo":
             self.document.undo()
         self.update()
@@ -134,6 +165,8 @@ class Editor(QWidget):
 
     def keyPressEvent(self, event) -> None:
         key = event.key()
+        if self.typing and self._type(event):
+            return
         if key == Qt.Key.Key_Escape:
             self.press("delete")
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or event.matches(
@@ -150,6 +183,28 @@ class Editor(QWidget):
             self.press(PEN)
         elif key == Qt.Key.Key_H:
             self.press(HIGHLIGHTER)
+        elif key == Qt.Key.Key_T:
+            self.press(TEXT)
+
+    def _type(self, event) -> bool:
+        """Handle a key while writing. False leaves it to the shortcuts."""
+        key, text = event.key(), event.text()
+        if key == Qt.Key.Key_Escape:
+            self.document.strokes.remove(self.typing)
+            self.typing = None
+        elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.typing.text += "\n"
+            else:
+                self.finish_text()
+        elif key == Qt.Key.Key_Backspace:
+            self.typing.text = self.typing.text[:-1]
+        elif text and text.isprintable():
+            self.typing.text += text
+        else:
+            return False
+        self.update()
+        return True
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -159,7 +214,13 @@ class Editor(QWidget):
         if name:
             self.press(name)
             return
-        if self.tool:
+        if self.tool == TEXT:
+            self.finish_text()
+            if self.crop_rect().contains(point):
+                self.typing = Stroke(TEXT, QColor(self.colors[TEXT]))
+                self.typing.points.append(self.to_image(point))
+                self.document.strokes.append(self.typing)
+        elif self.tool:
             if self.crop_rect().contains(point):
                 stroke = Stroke(self.tool, QColor(self.colors[self.tool]))
                 stroke.points.append(self.to_image(point))
@@ -195,7 +256,11 @@ class Editor(QWidget):
             shape = Qt.CursorShape.PointingHandCursor
         elif self.tool:
             if self.crop_rect().contains(point):
-                shape = Qt.CursorShape.CrossCursor
+                shape = (
+                    Qt.CursorShape.IBeamCursor
+                    if self.tool == TEXT
+                    else Qt.CursorShape.CrossCursor
+                )
         else:
             edges = self.edges_at(point)
             if edges in ("tl", "rb", "lt", "br"):
@@ -235,12 +300,24 @@ class Editor(QWidget):
         painter.setClipRect(self.document.bounds)
         for stroke in self.document.strokes:
             paint_stroke(painter, stroke)
+        if self.typing:
+            self._paint_caret(painter)
         painter.restore()
         outside = QPainterPath()
         outside.addRect(shown)
         inside = QPainterPath()
         inside.addRect(self.crop_rect())
         painter.fillPath(outside.subtracted(inside), QColor(0, 0, 0, 150))
+
+    def _paint_caret(self, painter: QPainter) -> None:
+        metrics = QFontMetricsF(text_font())
+        baseline, line = text_lines(self.typing)[-1]
+        x = baseline.x() + metrics.horizontalAdvance(line) + 2
+        painter.setPen(QPen(self.typing.color, 2))
+        painter.drawLine(
+            QPointF(x, baseline.y() - metrics.ascent()),
+            QPointF(x, baseline.y() + metrics.descent()),
+        )
 
     def _paint_handles(self, painter: QPainter) -> None:
         r = self.crop_rect().adjusted(-5, -5, 5, 5)
@@ -272,12 +349,15 @@ class Editor(QWidget):
         painter.setBrush(GOLD)
         painter.drawEllipse(rects["save"])
         if self.tool:
-            strip = rects[PEN].united(rects["undo"]).adjusted(-10, -8, 10, 8)
+            first = rects.get(PEN, rects[COLORS[0]])
+            strip = first.united(rects["undo"]).adjusted(-10, -8, 10, 8)
             painter.setBrush(DARK)
             painter.drawRoundedRect(strip, 30, 30)
 
         for name, rect in rects.items():
-            selected = name == self.tool or (name == "draw" and self.tool)
+            selected = name == self.tool or (
+                name == "draw" and self.tool in (PEN, HIGHLIGHTER)
+            )
             if name in COLORS:
                 chosen = self.tool and self.colors[self.tool] == QColor(name)
                 painter.setPen(QPen(INK, 3) if chosen else Qt.PenStyle.NoPen)
@@ -331,13 +411,26 @@ class Editor(QWidget):
             path.lineTo(0, -21)
             path.lineTo(8, -13)
         elif name in ("draw", PEN):
+            # a pencil, so it is not mistaken for a text button
             if name == "draw":
                 path.addEllipse(QPointF(0, 0), 22, 22)
-            path.moveTo(-9, 16)
-            path.lineTo(0, -12)
-            path.lineTo(9, 16)
-            path.moveTo(-5, 5)
-            path.lineTo(5, 5)
+            path.moveTo(-12, 12)
+            path.lineTo(-10, 4)
+            path.lineTo(6, -12)
+            path.lineTo(12, -6)
+            path.lineTo(-4, 10)
+            path.closeSubpath()
+            path.moveTo(2, -8)
+            path.lineTo(8, -2)
+        elif name == TEXT:
+            path.moveTo(-13, -9)
+            path.lineTo(-13, -15)
+            path.lineTo(13, -15)
+            path.lineTo(13, -9)
+            path.moveTo(0, -15)
+            path.lineTo(0, 16)
+            path.moveTo(-6, 16)
+            path.lineTo(6, 16)
         elif name == HIGHLIGHTER:
             path.moveTo(-8, 8)
             path.lineTo(6, -14)
@@ -359,7 +452,9 @@ class Editor(QWidget):
 
     def _paint_caption(self, painter: QPainter) -> None:
         text = self.message
-        if not text:
+        if not text and self.tool == TEXT:
+            text = "Click and type. Enter: done, Shift+Enter: new line"
+        elif not text:
             text = "Draw on the picture" if self.tool else "Drag the handles to crop"
         font = QFont(self.font())
         font.setPixelSize(22)

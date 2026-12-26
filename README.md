@@ -8,7 +8,8 @@ get an iPhone-style editor to crop, draw, save or copy.
 | Button | Key | What it does |
 |---|---|---|
 | ✕ | `Esc` | Discard the screenshot; nothing is written to disk |
-| Pen | `D`, `P`, `H` | Draw with a pen or highlighter, six colors, undo with `Ctrl+Z` |
+| Pencil | `D`, `P`, `H` | Draw with a pen or highlighter, six colors, undo with `Ctrl+Z` |
+| T | `T` | Click the picture and type. `Enter` finishes, `Shift+Enter` adds a line, `Esc` drops the text |
 | Share | `Ctrl+C` | Copy the picture to the clipboard |
 | ✓ | `Enter`, `Ctrl+S` | Save a PNG and close |
 

@@ -3,9 +3,10 @@
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPainterPath, QPen
 
-PEN, HIGHLIGHTER = "pen", "highlighter"
+PEN, HIGHLIGHTER, TEXT = "pen", "highlighter", "text"
+TEXT_SIZE = 32
 WIDTHS = {PEN: 5.0, HIGHLIGHTER: 26.0}
 MIN_CROP = 16.0
 
@@ -15,11 +16,37 @@ class Stroke:
     tool: str
     color: QColor
     points: list[QPointF] = field(default_factory=list)
+    text: str = ""  # only for TEXT, anchored at points[0]
+
+
+def text_font() -> QFont:
+    font = QFont()
+    font.setPixelSize(TEXT_SIZE)
+    font.setBold(True)
+    return font
+
+
+def text_lines(stroke: Stroke) -> list[tuple[QPointF, str]]:
+    """Each line with its baseline; the anchor is the middle of the first line."""
+    metrics = QFontMetricsF(text_font())
+    anchor = stroke.points[0]
+    first = anchor.y() + (metrics.ascent() - metrics.descent()) / 2
+    return [
+        (QPointF(anchor.x(), first + number * metrics.lineSpacing()), line)
+        for number, line in enumerate(stroke.text.split("\n"))
+    ]
 
 
 def paint_stroke(painter: QPainter, stroke: Stroke) -> None:
     color = QColor(stroke.color)
     painter.save()
+    if stroke.tool == TEXT:
+        painter.setFont(text_font())
+        painter.setPen(color)
+        for baseline, line in text_lines(stroke):
+            painter.drawText(baseline, line)
+        painter.restore()
+        return
     if stroke.tool == HIGHLIGHTER:
         color.setAlpha(120)
         # Multiply keeps the text under the highlight dark and readable.
