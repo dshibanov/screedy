@@ -162,3 +162,75 @@ def test_enter_finishes_text_and_blank_text_is_dropped(editor):
     start_text(editor)
     editor.finish_text()
     assert len(editor.document.strokes) == 1
+
+
+@pytest.fixture
+def pictures(tmp_path):
+    """A folder with one red picture, a subfolder and a file to ignore."""
+    image = QImage(300, 200, QImage.Format.Format_RGB32)
+    image.fill(QColor("red"))
+    image.save(str(tmp_path / "red.png"))
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "notes.txt").write_text("x")
+    return tmp_path
+
+
+def pick(editor, name):
+    items = editor.browser.findItems(name, Qt.MatchFlag.MatchExactly)
+    rect = editor.browser.visualItemRect(items[0])
+    QTest.mouseClick(
+        editor.browser.viewport(), Qt.MouseButton.LeftButton, pos=rect.center()
+    )
+
+
+def names(editor):
+    return [editor.browser.item(i).text() for i in range(editor.browser.count())]
+
+
+def test_browse_open_edit_and_save_leaves_original(editor, pictures):
+    original = (pictures / "red.png").read_bytes()
+    click(editor, "files")
+    assert names(editor) == [".. (up)", "sub", "red.png"]
+    pick(editor, "red.png")
+    assert not editor.browser.isVisible()
+    assert editor.document.bounds == QRectF(0, 0, 300, 200)
+    click(editor, "save")
+    assert editor.saved_path != pictures / "red.png"
+    assert (pictures / "red.png").read_bytes() == original
+
+
+def test_edits_survive_switching_pictures(editor, pictures):
+    capture = editor.document
+    click(editor, "draw")
+    center = editor.image_rect().center()
+    drag(editor, center, center + QPointF(50, 0))
+    click(editor, "files")
+    pick(editor, "red.png")
+    drag(editor, editor.image_rect().center(), editor.image_rect().center())
+    opened = editor.document
+    click(editor, "files")
+    pick(editor, "Back to screenshot")
+    assert editor.document is capture and len(capture.strokes) == 1
+    click(editor, "files")
+    pick(editor, "red.png")
+    assert editor.document is opened and len(opened.strokes) == 1
+
+
+def test_keys_in_panel_do_not_save_or_quit(editor, pictures):
+    QTest.keyClick(editor, Qt.Key.Key_B)
+    QTest.keyClick(editor, Qt.Key.Key_Down)  # sub
+    QTest.keyClick(editor, Qt.Key.Key_Return)
+    assert editor.browser.folder == pictures / "sub"
+    QTest.keyClick(editor, Qt.Key.Key_Backspace)
+    assert editor.browser.folder == pictures
+    QTest.keyClick(editor, Qt.Key.Key_Escape)
+    assert editor.isVisible() and not editor.browser.isVisible()
+    assert editor.saved_path is None
+
+
+def test_broken_picture_is_reported(editor, pictures):
+    (pictures / "bad.png").write_text("not a png")
+    document = editor.document
+    click(editor, "files")
+    pick(editor, "bad.png")
+    assert editor.document is document and editor.message == "Cannot open bad.png"

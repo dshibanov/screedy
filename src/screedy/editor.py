@@ -16,6 +16,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import QWidget
 
 from screedy import system
+from screedy.browser import Browser, load_image
 from screedy.document import (
     HIGHLIGHTER,
     PEN,
@@ -32,6 +33,7 @@ INK = QColor("#f4efe2")
 DARK = QColor("#2e2108")
 GOLD = QColor("#d9c9a3")
 HANDLE_REACH = 18.0
+PANEL_WIDTH = 380
 
 
 class Editor(QWidget):
@@ -54,13 +56,20 @@ class Editor(QWidget):
         self.setWindowTitle("screedy")
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        # Pictures left for another one keep their edits until we close.
+        self.capture = document  # what we started with
+        self._opened: dict[Path, Document] = {}
+        self.browser = Browser(self, directory)
+        self.browser.picked.connect(self.open_picture)
+        self.browser.failed.connect(self.show_message)
 
     # -- geometry -------------------------------------------------------
 
     def image_rect(self) -> QRectF:
         """Where the whole screenshot is shown, in widget coordinates."""
         bounds = self.document.bounds
-        area = QRectF(self.rect()).adjusted(60, 130, -60, -130)
+        left = PANEL_WIDTH + 60 if self.browser.isVisible() else 60
+        area = QRectF(self.rect()).adjusted(left, 130, -60, -130)
         scale = min(area.width() / bounds.width(), area.height() / bounds.height(), 1.0)
         rect = QRectF(0, 0, bounds.width() * scale, bounds.height() * scale)
         rect.moveCenter(area.center())
@@ -82,6 +91,7 @@ class Editor(QWidget):
         width, height = self.width(), self.height()
         rects = {
             "delete": QRectF(32, 32, 72, 72),
+            "files": QRectF(128, 32, 72, 72),
             "save": QRectF(width - 104, 32, 72, 72),
             "share": QRectF(width - 208, 32, 72, 72),
             "text": QRectF(width - 296, 32, 72, 72),
@@ -128,11 +138,46 @@ class Editor(QWidget):
         self.typing = None
         self.update()
 
+    def toggle_browser(self) -> None:
+        if self.browser.isVisible():
+            self.browser.hide()
+        else:
+            self._refresh_browser()
+            self.browser.show()
+        self.update()
+
+    def _refresh_browser(self) -> None:
+        self.browser.has_capture = self.document is not self.capture
+        self.browser.open_folder(self.browser.folder)
+
+    def open_picture(self, path: Path | None) -> None:
+        """Edit another file; None goes back to the picture we started with."""
+        self.finish_text()
+        if path is None:
+            document = self.capture
+        elif path in self._opened:
+            document = self._opened[path]
+        else:
+            image = load_image(path)
+            if image.isNull():
+                self.show_message(f"Cannot open {path.name}")
+                return
+            document = self._opened[path] = Document(image)
+        self.document = document
+        self._drag = None
+        self.browser.hide()
+        self.update()
+
+    def resizeEvent(self, event) -> None:
+        self.browser.setGeometry(32, 128, PANEL_WIDTH, max(self.height() - 192, 0))
+
     def press(self, name: str) -> None:
         if name not in COLORS:
             self.finish_text()
         if name == "delete":
             self.close()  # nothing has been written to disk
+        elif name == "files":
+            self.toggle_browser()
         elif name == "save":
             try:
                 self.saved_path = system.save_png(self.document.render(), self.directory)
@@ -167,7 +212,15 @@ class Editor(QWidget):
         key = event.key()
         if self.typing and self._type(event):
             return
-        if key == Qt.Key.Key_Escape:
+        if key == Qt.Key.Key_B or event.matches(QKeySequence.StandardKey.Open):
+            self.press("files")
+        elif self.browser.isVisible():
+            # Keys drive the panel, so Enter and Esc cannot save or quit here.
+            if key == Qt.Key.Key_Escape:
+                self.toggle_browser()
+            else:
+                self.browser.keyPressEvent(event)
+        elif key == Qt.Key.Key_Escape:
             self.press("delete")
         elif key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) or event.matches(
             QKeySequence.StandardKey.Save
@@ -345,6 +398,7 @@ class Editor(QWidget):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(DARK)
         painter.drawEllipse(rects["delete"])
+        painter.drawEllipse(rects["files"])
         painter.drawRoundedRect(rects["draw"].united(rects["share"]), 36, 36)
         painter.setBrush(GOLD)
         painter.drawEllipse(rects["save"])
@@ -355,8 +409,10 @@ class Editor(QWidget):
             painter.drawRoundedRect(strip, 30, 30)
 
         for name, rect in rects.items():
-            selected = name == self.tool or (
-                name == "draw" and self.tool in (PEN, HIGHLIGHTER)
+            selected = (
+                name == self.tool
+                or (name == "draw" and self.tool in (PEN, HIGHLIGHTER))
+                or (name == "files" and self.browser.isVisible())
             )
             if name in COLORS:
                 chosen = self.tool and self.colors[self.tool] == QColor(name)
@@ -394,6 +450,14 @@ class Editor(QWidget):
             path.lineTo(13, 13)
             path.moveTo(13, -13)
             path.lineTo(-13, 13)
+        elif name == "files":
+            path.moveTo(-16, 14)
+            path.lineTo(-16, -13)
+            path.lineTo(-5, -13)
+            path.lineTo(0, -7)
+            path.lineTo(16, -7)
+            path.lineTo(16, 14)
+            path.closeSubpath()
         elif name == "save":
             path.moveTo(-15, 1)
             path.lineTo(-5, 13)
@@ -452,7 +516,9 @@ class Editor(QWidget):
 
     def _paint_caption(self, painter: QPainter) -> None:
         text = self.message
-        if not text and self.tool == TEXT:
+        if not text and self.browser.isVisible():
+            text = "Pick a picture. Backspace: up a folder, Esc: close the panel"
+        elif not text and self.tool == TEXT:
             text = "Click and type. Enter: done, Shift+Enter: new line"
         elif not text:
             text = "Draw on the picture" if self.tool else "Drag the handles to crop"
